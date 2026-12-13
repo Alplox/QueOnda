@@ -165,8 +165,8 @@ const SITE_DESCRIPTION = 'Noticias, TV en vivo, radios, finanzas, clima y más d
             </p>
           </div>
         </div>
-        <div class="absolute bottom-3 right-4 z-10 animate-[heroFadeUp_0.5s_ease-out_0.35s_both]">
-          <span class="backdrop-blur-sm bg-base-100/30 rounded-lg px-2.5 py-1 text-[11px] text-base-content/70">
+        <div class="hero-credit absolute bottom-3 right-4 z-10 max-w-[calc(100%-2rem)] text-right animate-[heroFadeUp_0.5s_ease-out_0.35s_both]">
+          <span class="inline-block max-w-full backdrop-blur-sm bg-base-100/30 rounded-lg px-2.5 py-1 text-[11px] text-base-content/70">
             Foto:{' '}
             <a href={todayBg.photoUrl} target="_blank" rel="noopener noreferrer" class="hover:text-base-content underline underline-offset-2 transition-colors">{todayBg.author}</a>
           </span>
@@ -314,7 +314,7 @@ const SITE_DESCRIPTION = 'Noticias, TV en vivo, radios, finanzas, clima y más d
               if (hero.dataset.collapsed !== 'true') { measure(); }
             }, 200);
 
-            // Web fonts change the card/island boxes — re-measure once they are in
+            // Web fonts change the card/island boxes and the credit's text width
             if (document.fonts && document.fonts.ready) document.fonts.ready.then(measure);
 
             function toggle() {

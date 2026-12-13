@@ -29,6 +29,8 @@ interface Props {
   /** Arrastre externo de un canal desde la grilla hacia el multiview. */
   externalDragActive?: boolean;
   externalDragOver?: number | null;
+  /** Avisa cuando el puntero entra/sale del selector de señal durante el arrastre. */
+  onDragOverPicker?: (over: boolean) => void;
 }
 
 function EmptySlot({ dropActive, dropHover }: { dropActive?: boolean; dropHover?: boolean }) {

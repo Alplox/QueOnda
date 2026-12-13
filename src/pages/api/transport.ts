@@ -174,12 +174,15 @@ export const GET: APIRoute = async ({ url, request }) => {
   // Metro no tiene cadena de fallback: si el scrape falla, sirve el último
   // snapshot bueno (evita cachear metro:null 5 min por un fallo puntual en dev/prod).
   const isMetroRequest = !routeId && !stopId;
-  if (isMetroRequest && metroResult?.lines?.length) {
+  // metroResult se asigna dentro del callback de arriba y TS no sigue esa
+  // asignación: aquí todavía lo cree null. Se recupera el tipo declarado.
+  const metro = metroResult as { lines: MetroLine[]; source: string } | null;
+  if (isMetroRequest && metro?.lines?.length) {
     await setLastGood(cacheKey, data, 6 * 60 * 60 * 1000);
-  } else if (isMetroRequest && !metroResult?.lines?.length) {
+  } else if (isMetroRequest && !metro?.lines?.length) {
     const stale = await getStaleCached<Record<string, unknown>>(cacheKey);
     const staleMetro = stale?.metro as { lines?: unknown[] } | null | undefined;
-    if (staleMetro?.lines?.length) data = { ...data, metro: stale.metro, staleMetro: true };
+    if (staleMetro?.lines?.length) data = { ...data, metro: staleMetro, staleMetro: true };
   }
 
   await setCache(cacheKey, data, 5 * 60 * 1000);

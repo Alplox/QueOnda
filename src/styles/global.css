@@ -145,6 +145,16 @@ h1, h2, h3, h4 {
   opacity: 0;
 }
 
+/* Crédito de la foto vs. isla compacta: en móvil comparten la fila inferior y un autor
+   largo se montaba encima del pill. Colapsada, el crédito se limita al espacio que deja
+   la isla (ancho medido por el script del hero) y el texto envuelve dentro del pill;
+   nunca se mueve de sitio. */
+@media (max-width: 639px) {
+  .hero-stage[data-collapsed='true'] .hero-credit {
+    max-width: calc(100% - var(--hero-isl-w, 111px) - 2.5rem);
+  }
+}
+
 ::-webkit-scrollbar {
   width: 6px;
 }
