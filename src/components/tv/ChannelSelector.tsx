@@ -54,6 +54,9 @@ export function ChannelSelector({ categories, counts, selected, onSelect }: Prop
   const [query, setQuery] = useState('');
   const [pos, setPos] = useState<PanelPos | null>(null);
   const anchorRef = useRef<HTMLButtonElement>(null);
+  /* Móvil: un único trigger grande abre el mismo panel (los chips no caben con targets táctiles). */
+  const mobileAnchorRef = useRef<HTMLButtonElement>(null);
+  const activeAnchorRef = useRef<HTMLButtonElement | null>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -69,7 +72,11 @@ export function ChannelSelector({ categories, counts, selected, onSelect }: Prop
     if (!el) return;
     checkScroll();
     el.addEventListener('scroll', checkScroll, { passive: true });
-    return () => el.removeEventListener('scroll', checkScroll);
+    window.addEventListener('resize', checkScroll);
+    return () => {
+      el.removeEventListener('scroll', checkScroll);
+      window.removeEventListener('resize', checkScroll);
+    };
   }, [checkScroll, categories]);
 
   const scrollBy = useCallback((dir: number) => {
@@ -80,7 +87,7 @@ export function ChannelSelector({ categories, counts, selected, onSelect }: Prop
      así no se pierde el contexto cuando la fila está desplazada. */
   useEffect(() => {
     const scroller = scrollRef.current;
-    if (!scroller) return;
+    if (!scroller || !scroller.clientWidth) return; // fila oculta en móvil
     const chip = scroller.querySelector<HTMLElement>(`[data-cat-chip="${CSS.escape(selected)}"]`);
     if (!chip) return;
     const start = chip.offsetLeft - 8;
@@ -115,7 +122,7 @@ export function ChannelSelector({ categories, counts, selected, onSelect }: Prop
     const vw = window.innerWidth;
     const vh = window.innerHeight;
     const gap = 8;
-    const width = Math.min(PANEL_W, vw - gap * 2);
+    const width = vw < 640 ? vw - gap * 2 : Math.min(PANEL_W, vw - gap * 2);
     const left = Math.max(gap, Math.min(rect.left, vw - gap - width));
     const spaceBelow = vh - rect.bottom;
     const spaceAbove = rect.top;
@@ -126,9 +133,9 @@ export function ChannelSelector({ categories, counts, selected, onSelect }: Prop
     return { top: Math.max(gap, top), left, width, maxHeight, origin: below ? 'top' : 'bottom' };
   }
 
-  function openList() {
-    const el = anchorRef.current;
+  function openList(el: HTMLButtonElement | null) {
     if (!el) return;
+    activeAnchorRef.current = el;
     play('overlay.open');
     setPos(buildPos(el));
     setQuery('');
@@ -138,15 +145,16 @@ export function ChannelSelector({ categories, counts, selected, onSelect }: Prop
   function closeList(refocus = false) {
     play('overlay.close');
     setListOpen(false);
-    if (refocus) anchorRef.current?.focus();
+    if (refocus) activeAnchorRef.current?.focus();
   }
 
   useEffect(() => {
     if (!listOpen) return;
-    inputRef.current?.focus();
+    /* En táctil no auto-enfocamos el buscador: abriría el teclado y taparía las categorías. */
+    if (window.matchMedia?.('(pointer: fine)').matches) inputRef.current?.focus();
 
     function reposition() {
-      const el = anchorRef.current;
+      const el = activeAnchorRef.current;
       if (el) setPos(buildPos(el));
     }
     /* pointerdown (no mousedown): en táctil el mousedown sintético no llega al tocar
@@ -155,7 +163,7 @@ export function ChannelSelector({ categories, counts, selected, onSelect }: Prop
     function onPointerDown(e: PointerEvent) {
       const target = e.target as Node;
       if (panelRef.current?.contains(target)) return;
-      if (anchorRef.current?.contains(target)) return;
+      if (activeAnchorRef.current?.contains(target)) return;
       setListOpen(false);
     }
     function onWindowBlur() {
@@ -175,10 +183,19 @@ export function ChannelSelector({ categories, counts, selected, onSelect }: Prop
   }, [listOpen]);
 
   const options = useMemo(() => {
-    const rest = categories.filter((c) => c !== 'todas');
     const q = foldAccents(query.trim());
-    const matches = q ? rest.filter((c) => foldAccents(catLabel(c)).includes(q)) : rest;
-    return [...matches].sort((a, b) => collator.compare(catLabel(a), catLabel(b)));
+    if (q) {
+      return categories
+        .filter((c) => foldAccents(catLabel(c)).includes(q))
+        .sort((a, b) => collator.compare(catLabel(a), catLabel(b)));
+    }
+    /* Sin búsqueda: fijos arriba (igual que los chips) y el resto A-Z. En móvil el
+       panel es la única vía de selección, así que también lista "Todos"/"Favoritos". */
+    const head = PINNED_CATS.filter((c) => categories.includes(c));
+    const tail = categories
+      .filter((c) => !PINNED_CATS.includes(c))
+      .sort((a, b) => collator.compare(catLabel(a), catLabel(b)));
+    return [...head, ...tail];
   }, [categories, query]);
 
   const pinned = useMemo(() => PINNED_CATS.filter((c) => categories.includes(c)), [categories]);
@@ -254,7 +271,7 @@ export function ChannelSelector({ categories, counts, selected, onSelect }: Prop
           <button
             type="button"
             ref={anchorRef}
-            onClick={() => (listOpen ? closeList() : openList())}
+            onClick={() => (listOpen ? closeList() : openList(anchorRef.current))}
             aria-haspopup="dialog"
             aria-expanded={listOpen}
             aria-label="Ver todas las categorías"
@@ -302,13 +319,57 @@ export function ChannelSelector({ categories, counts, selected, onSelect }: Prop
   }
 
   return (
-    <div className="relative flex items-center gap-1.5">
-      {/* Fijos: "Todos" (con su desplegable) y "Favoritos" no se mueven al desplazar las categorías. */}
-      <div className="flex items-center gap-1.5 shrink-0 py-1 pl-1">
-        {pinned.map(renderChip)}
+    <div className="relative">
+      <div className="flex items-center gap-1.5 md:hidden">
+        {/* Móvil: trigger grande para el panel + acceso directo a Favoritos (sin abrir teclado). */}
+        <button
+          ref={mobileAnchorRef}
+          type="button"
+          onClick={() => (listOpen ? closeList() : openList(mobileAnchorRef.current))}
+          aria-haspopup="dialog"
+          aria-expanded={listOpen}
+          className="flex min-h-11 min-w-0 flex-1 items-center justify-between gap-2 rounded-lg bg-base-content/[0.04] px-3 py-2 text-sm font-medium text-base-content transition-colors active:scale-[0.99]"
+        >
+          <span className="flex min-w-0 items-center gap-2">
+            <span className="truncate">{catLabel(selected)}</span>
+            <span className="shrink-0 rounded bg-base-content/[0.05] px-1 py-0.5 font-mono text-[11px] text-base-content/70">
+              {counts[selected] ?? 0}
+            </span>
+          </span>
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"
+            aria-hidden="true"
+            className={`shrink-0 transition-transform duration-200 ${listOpen ? 'rotate-180' : ''}`}>
+            <polyline points="6 9 12 15 18 9" />
+          </svg>
+        </button>
+        {categories.includes('__favorites__') && (
+          <button
+            type="button"
+            onClick={() => { play('navigation.tab'); onSelect('__favorites__'); }}
+            aria-pressed={selected === '__favorites__'}
+            aria-label={`Favoritos (${counts['__favorites__'] ?? 0})`}
+            title="Favoritos"
+            className={`flex min-h-11 shrink-0 items-center gap-1.5 rounded-lg px-3 text-sm font-medium transition-colors active:scale-[0.96] ${
+              selected === '__favorites__'
+                ? 'bg-primary text-primary-content ring-1 ring-primary'
+                : 'bg-base-content/[0.04] text-base-content/70'
+            }`}
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill={selected === '__favorites__' ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z" />
+            </svg>
+            <span className="font-mono text-[11px] tabular-nums">{counts['__favorites__'] ?? 0}</span>
+          </button>
+        )}
       </div>
 
-      <div className="relative flex-1 min-w-0">
+      <div className="hidden md:flex items-center gap-1.5">
+        {/* Fijos: "Todos" (con su desplegable) y "Favoritos" no se mueven al desplazar las categorías. */}
+        <div className="flex items-center gap-1.5 shrink-0 py-1 pl-1">
+          {pinned.map(renderChip)}
+        </div>
+
+        <div className="relative flex-1 min-w-0">
         {canScrollLeft && (
           <div className="absolute left-0 inset-y-0 z-10 flex items-center pointer-events-none"
             style={{ background: 'linear-gradient(to right, var(--color-base-100) 40%, transparent)' }}>
@@ -336,6 +397,7 @@ export function ChannelSelector({ categories, counts, selected, onSelect }: Prop
             </button>
           </div>
         )}
+        </div>
       </div>
 
       {listOpen && pos && createPortal(
@@ -364,7 +426,7 @@ export function ChannelSelector({ categories, counts, selected, onSelect }: Prop
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Buscar categoría..."
               aria-label="Buscar categoría"
-              className="w-full text-xs bg-base-200 border border-base-300 rounded-lg px-2.5 py-1.5 text-base-content placeholder:text-base-content/70 focus:outline-none focus:border-primary transition-colors"
+              className="w-full min-h-11 md:min-h-0 text-sm md:text-xs bg-base-200 border border-base-300 rounded-lg px-3 md:px-2.5 py-2 md:py-1.5 text-base-content placeholder:text-base-content/70 focus:outline-none focus:border-primary transition-colors"
             />
           </div>
           <div role="group" aria-label="Categorías" className="py-1 overflow-y-auto overscroll-contain flex-1 min-h-0">
@@ -377,7 +439,7 @@ export function ChannelSelector({ categories, counts, selected, onSelect }: Prop
                   type="button"
                   onClick={() => choose(cat)}
                   aria-pressed={isActive}
-                  className={`w-full flex items-center gap-2 px-3 py-1.5 text-xs text-left transition-colors cursor-pointer focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary ${
+                  className={`w-full flex min-h-11 md:min-h-0 items-center gap-2 px-3 py-2.5 md:py-1.5 text-sm md:text-xs text-left transition-colors cursor-pointer focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary ${
                     isActive
                       ? 'bg-primary/15 text-primary font-medium'
                       : 'text-base-content/80 hover:bg-base-200'
