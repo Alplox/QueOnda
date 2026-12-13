@@ -71,23 +71,17 @@ function getSeverity(mag: number): 'low' | 'moderate' | 'high' | 'critical' {
 // parseChileLocal lives in src/lib/chile-time.ts (shared with the client so both
 // attach coordinates by the exact same epoch).
 
-async function fetchGaelCloud(): Promise<{
-  items: EmergencyItem[];
-  ok: boolean;
-  coordinateSources: EarthquakeSource[];
-}> {
-  let items: EmergencyItem[] = [];
-  let ok = false;
+async function fetchGael(): Promise<{ items: EmergencyItem[]; ok: boolean }> {
   try {
     const chileRes = await fetch('https://api.gael.cloud/general/public/sismos', {
       signal: AbortSignal.timeout(10000),
     });
     if (!chileRes.ok) throw new Error(`API returned ${chileRes.status}`);
-    ok = true;
     const chileData = await chileRes.json() as ChileanEarthquake[];
     const filteredData = chileData.filter(eq => parseFloat(eq.Magnitud) >= MIN_MAGNITUDE);
     filteredData.sort((a, b) => parseChileLocal(b.Fecha) - parseChileLocal(a.Fecha));
 
+    const items: EmergencyItem[] = [];
     for (const eq of filteredData.slice(0, 10)) {
       const mag = parseFloat(eq.Magnitud);
       const depth = parseFloat(eq.Profundidad);
@@ -102,55 +96,37 @@ async function fetchGaelCloud(): Promise<{
         mag, place: eq.RefGeografica, depth,
       });
     }
+    return { items, ok: true };
   } catch (err) {
     console.error('Emergency: Gael Cloud API fetch failed:', err);
-    return { items: [], ok: false, coordinateSources: [] };
+    return { items: [], ok: false };
   }
+}
 
-  if (items.length === 0) return { items, ok, coordinateSources: [] };
-  const coordinateSources = new Set<EarthquakeSource>();
-
-  // Gael sends no coordinates; prefer matching CSN's own Boostr records first.
-  const attachCoordinates = (
-    targets: EmergencyItem[],
-    candidates: Array<{ time: number; mag: number; lat: number; lon: number }>,
-  ): boolean => {
-    const tolerance = 10 * 60 * 1000;
-    let matched = false;
-    for (const it of targets) {
-      if (it.time == null || it.lat != null) continue;
-      const exact = candidates.find((c) => c.time === it.time);
-      const near = exact ?? candidates
-        .filter((c) => Math.abs(c.time - it.time) <= tolerance)
-        .sort((a, b) => {
-          const distance = (c: { time: number; mag: number }) =>
-            Math.abs(c.time - it.time) + Math.abs(c.mag - (it.mag ?? 0)) * 60_000;
-          return distance(a) - distance(b);
-        })[0];
-      if (near) {
-        it.lat = near.lat;
-        it.lon = near.lon;
-        matched = true;
-      }
+// Gael sends no coordinates; prefer matching CSN's own Boostr records first.
+function attachCoordinates(
+  targets: EmergencyItem[],
+  candidates: Array<{ time: number; mag: number; lat: number; lon: number }>,
+): boolean {
+  const tolerance = 10 * 60 * 1000;
+  let matched = false;
+  for (const it of targets) {
+    if (it.time == null || it.lat != null) continue;
+    const exact = candidates.find((c) => c.time === it.time);
+    const near = exact ?? candidates
+      .filter((c) => Math.abs(c.time - it.time) <= tolerance)
+      .sort((a, b) => {
+        const distance = (c: { time: number; mag: number }) =>
+          Math.abs(c.time - it.time) + Math.abs(c.mag - (it.mag ?? 0)) * 60_000;
+        return distance(a) - distance(b);
+      })[0];
+    if (near) {
+      it.lat = near.lat;
+      it.lon = near.lon;
+      matched = true;
     }
-    return matched;
-  };
-
-  const boostrCandidates = (await fetchBoostr()).items
-    .filter((item) => item.lat != null && item.lon != null)
-    .map((item) => ({ time: item.time, mag: item.mag!, lat: item.lat!, lon: item.lon! }));
-  if (attachCoordinates(items, boostrCandidates)) coordinateSources.add('boostr');
-
-  // Boostr can be reachable but omit or lag individual CSN events. Use USGS
-  // only for those unmatched events, preserving Boostr's coordinates when present.
-  const missingCoordinates = items.filter((item) => item.lat == null || item.lon == null);
-  if (missingCoordinates.length > 0) {
-    const usgsCandidates = (await fetchUSGS()).items
-      .filter((item) => item.lat != null && item.lon != null && item.mag != null)
-      .map((item) => ({ time: item.time, mag: item.mag!, lat: item.lat!, lon: item.lon! }));
-    if (attachCoordinates(missingCoordinates, usgsCandidates)) coordinateSources.add('usgs');
   }
-  return { items, ok, coordinateSources: [...coordinateSources] };
+  return matched;
 }
 
 async function fetchBoostr(): Promise<{ items: EmergencyItem[]; ok: boolean }> {
@@ -322,9 +298,11 @@ async function fetchSenapred(): Promise<{ items: EmergencyItem[]; ok: boolean }>
     }
   };
 
-  // ponytail: a transient Telegram hiccup must not cache senapred: [] for 5 min — retry once
+  // ponytail: a transient Telegram hiccup must not cache senapred: [] for 5 min — retry once.
+  // Si Telegram respondió (okFlag) pero no hay alertas recientes, no se reintenta:
+  // un día sin alertas es un resultado válido y el reintento duplicaba la latencia.
   const first = await run();
-  const items = first.length > 0 ? first : await run();
+  const items = first.length > 0 || okFlag ? first : await run();
   return { items, ok: okFlag };
 }
 
@@ -337,21 +315,41 @@ export const GET: APIRoute = async () => {
     source: string | null;
     coordinateSources: EarthquakeSource[];
   }>('emergency', async () => {
-    // error solo si TODAS las fuentes fallaron (HTTP/parse), no si un feed legítimamente
-    // devuelve vacío — eso sería "no hay sismos", no un fallo de carga.
-    let result: EmergencyItem[] = [];
-    let sourcesOk = false;
+    // Las fuentes son independientes: se piden a la vez. Antes iban en cadena
+    // (Gael → Boostr → USGS → Telegram) y un arranque en frío sumaba la latencia
+    // de todas, dejando el bloque de Emergencia en skeleton varios segundos.
+    const [gael, boostr, senapred] = await Promise.all([
+      fetchGael(),
+      fetchBoostr(),
+      fetchSenapred(), // independiente: SAE alerts (telegram oficial), no sismos
+    ]);
+
+    // error solo si TODAS las fuentes fallaron (HTTP/parse), no si un feed
+    // legítimamente devuelve vacío — eso sería "no hay sismos", no un fallo de carga.
+    let result = gael.items;
+    let sourcesOk = gael.ok;
     let source: string | null = null;
-    let coordinateSources: EarthquakeSource[] = [];
-    const gael = await fetchGaelCloud();
-    result = gael.items;
-    sourcesOk = gael.ok;
+    const coordinateSources = new Set<EarthquakeSource>();
+
     if (result.length > 0) {
       source = 'gael';
-      coordinateSources = gael.coordinateSources;
-    }
-    else {
-      const boostr = await fetchBoostr();
+      const boostrCandidates = boostr.items
+        .filter((item) => item.lat != null && item.lon != null)
+        .map((item) => ({ time: item.time, mag: item.mag!, lat: item.lat!, lon: item.lon! }));
+      if (attachCoordinates(result, boostrCandidates)) coordinateSources.add('boostr');
+
+      // Boostr can be reachable but omit or lag individual CSN events. Use USGS
+      // only for those unmatched events, preserving Boostr's coordinates when present.
+      const missingCoordinates = result.filter((item) => item.lat == null || item.lon == null);
+      if (missingCoordinates.length > 0) {
+        const usgs = await fetchUSGS();
+        sourcesOk = sourcesOk || usgs.ok;
+        const usgsCandidates = usgs.items
+          .filter((item) => item.lat != null && item.lon != null && item.mag != null)
+          .map((item) => ({ time: item.time, mag: item.mag!, lat: item.lat!, lon: item.lon! }));
+        if (attachCoordinates(missingCoordinates, usgsCandidates)) coordinateSources.add('usgs');
+      }
+    } else {
       result = boostr.items;
       sourcesOk = sourcesOk || boostr.ok;
       if (result.length > 0) source = 'boostr';
@@ -364,14 +362,13 @@ export const GET: APIRoute = async () => {
     }
     // Most recent first so the latest event is always visible (matches senapred ordering)
     result.sort((a, b) => b.time - a.time);
-    const senapred = await fetchSenapred(); // independent: SAE alerts (official telegram), not earthquakes
     return {
       items: result.slice(0, 10),
       senapred: senapred.items,
       error: !sourcesOk,
       senapredError: !senapred.ok,
       source,
-      coordinateSources,
+      coordinateSources: [...coordinateSources],
     };
   });
 

@@ -47,6 +47,9 @@ function orderSources(sources: EarthquakeSource[]): EarthquakeSource[] {
 }
 
 const IDB_KEY = 'emergency';
+// SENAPRED va en su propia entrada: se pinta al instante en la recarga y un
+// fallo de sismos no la pisa.
+const ALERTS_IDB_KEY = 'emergency-alerts';
 const IDB_TTL = 5 * 60 * 1000;
 
 // ponytail: server-side /api/emergency aggregates Gael → Boostr → USGS (CORS + edge cache)
@@ -207,6 +210,10 @@ export function EmergencyWidget({ initialBreakdown }: { initialBreakdown?: boole
   }, []);
   const seenRef = useRef<{ sismos: Set<string>; alerts: Set<string> }>({ sismos: new Set(), alerts: new Set() });
   const inflight = useRef<Promise<void> | null>(null);
+  // Orden de llegada: el enriquecimiento de la caché no debe pisar datos frescos,
+  // ni una respuesta vieja a una más nueva.
+  const freshArrived = useRef(false);
+  const refreshSeq = useRef(0);
 
   const hasShareData = items.length > 0 || alerts.length > 0 || (powerCount != null && powerCount > 0);
   const earthquakeCount = items.filter((item) => item.type === 'earthquake').length;
@@ -238,30 +245,45 @@ export function EmergencyWidget({ initialBreakdown }: { initialBreakdown?: boole
     // auto-refresh compartido pueden aterrizar en el mismo segundo.
     if (inflight.current) return inflight.current;
     const run = (async () => {
+      const seq = ++refreshSeq.current;
       const { items: eqs, senapred, error, senapredError, source, coordinateSources } = await fetchEmergency();
+
+      // Sismos y alertas son bloques independientes: el fallo de uno no
+      // descarta los datos del otro.
       if (!error) {
-        // Trust a reachable server: a genuinely empty day clears to the placeholder instead of
-        // showing stale alerts forever. Only a failed fetch keeps the error state.
-        const clientEnrichment = await enrichWithBoostr(eqs);
-        const enriched = clientEnrichment.items;
-        setItems(enriched);
+        freshArrived.current = true;
+        // Pinta lo que ya llegó y completa coordenadas en segundo plano:
+        // esperar a Boostr dejaba toda la lista en skeleton aunque los
+        // sismos ya estuvieran disponibles.
+        setItems(eqs);
         setSismosSources(orderSources([
           ...(source ? [source] : []),
           ...coordinateSources,
-          ...clientEnrichment.coordinateSources,
         ]));
-        setAlerts(senapred);
-        if (enriched.length) idbSet(IDB_KEY, enriched, IDB_TTL);
+        if (eqs.length) idbSet(IDB_KEY, eqs, IDB_TTL);
+
+        void enrichWithBoostr(eqs).then(({ items: enriched, coordinateSources: extra }) => {
+          if (seq !== refreshSeq.current || extra.length === 0) return;
+          setItems(enriched);
+          setSismosSources(previous => orderSources([...previous, ...extra]));
+          idbSet(IDB_KEY, enriched, IDB_TTL);
+        });
 
         // Announce genuinely new items to assistive tech (not the whole list)
-        const sismoIds = new Set(enriched.filter((i) => i.type === 'earthquake').map((i) => i.id));
+        const sismoIds = new Set(eqs.filter((i) => i.type === 'earthquake').map((i) => i.id));
         const alertIds = new Set(senapred.map((i) => i.id));
-        const newSismos = enriched.filter((i) => i.type === 'earthquake' && !seenRef.current.sismos.has(i.id));
+        const newSismos = eqs.filter((i) => i.type === 'earthquake' && !seenRef.current.sismos.has(i.id));
         const newAlerts = senapred.filter((a) => !seenRef.current.alerts.has(a.id));
         seenRef.current = { sismos: sismoIds, alerts: alertIds };
         if (newSismos[0]) setLiveMsg(`Nuevo sismo: ${newSismos[0].mag != null ? `magnitud ${newSismos[0].mag.toFixed(1)} ` : ''}${newSismos[0].place || newSismos[0].title}`);
         else if (newAlerts[0]) setLiveMsg(`Nueva alerta SENAPRED: ${newAlerts[0].title}`);
       }
+
+      if (!senapredError) {
+        setAlerts(senapred);
+        idbSet(ALERTS_IDB_KEY, senapred, IDB_TTL);
+      }
+
       setSismosError(error);
       setAlertsError(senapredError);
 
@@ -287,20 +309,24 @@ export function EmergencyWidget({ initialBreakdown }: { initialBreakdown?: boole
     let cancelled = false;
 
     idbGet<EmergencyItem[]>(IDB_KEY).then(cached => {
-      if (cancelled || !cached?.data) return;
-      if (Array.isArray(cached.data)) {
-        // enrich cached (possibly coord-less) data in the background so pins appear
-        // even while the fresh fetch is still in flight
-        enrichWithBoostr(cached.data).then(({ items: enriched, coordinateSources }) => {
-          if (!cancelled) {
-            setItems(enriched);
-            if (coordinateSources.length) {
-              setSismosSources(previous => orderSources([...previous, ...coordinateSources]));
-            }
-          }
-        });
-      }
+      if (cancelled || !cached?.data || !Array.isArray(cached.data)) return;
+      // Caché primero: se pinta al instante y las coordenadas que falten se
+      // completan después, sin bloquear el render (antes la lista esperaba a Boostr).
+      setItems(cached.data);
       setLoading(false);
+      enrichWithBoostr(cached.data).then(({ items: enriched, coordinateSources }) => {
+        if (cancelled || freshArrived.current || coordinateSources.length === 0) return;
+        setItems(enriched);
+        setSismosSources(previous => orderSources([...previous, ...coordinateSources]));
+      });
+    });
+
+    // SENAPRED también desde caché: sin esto el bloque seguía en skeleton en
+    // cada recarga hasta que respondiera la red, aunque los sismos ya estuvieran.
+    idbGet<EmergencyItem[]>(ALERTS_IDB_KEY).then(cached => {
+      if (cancelled || !cached?.data || !Array.isArray(cached.data)) return;
+      setAlerts(cached.data);
+      setAlertsLoaded(true);
     });
 
     refresh();
