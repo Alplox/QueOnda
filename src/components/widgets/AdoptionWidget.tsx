@@ -427,18 +427,7 @@ export function AdoptionWidget() {
                     </svg>
                   </div>
                   <p role="status" className="text-sm font-medium text-base-content">Ya viste todas las mascotas de esta categoría</p>
-                  <p className="text-xs text-base-content/60">Puedes empezar de nuevo con la baraja completa.</p>
-                  <button
-                    ref={endRef}
-                    type="button"
-                    onClick={reshuffle}
-                    className="mt-1 inline-flex items-center gap-2 rounded-xl bg-primary px-5 py-2.5 text-sm font-semibold text-primary-content transition-colors hover:bg-primary/90 active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
-                  >
-                    <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                      <path d="M21 12a9 9 0 1 1-2.64-6.36M21 3v6h-6" />
-                    </svg>
-                    Rebarajar
-                  </button>
+                  <p className="text-xs text-base-content/60">Usa «Rebarajar» para empezar de nuevo con la baraja completa.</p>
                 </div>
               ) : (
                 <div
@@ -555,64 +544,80 @@ export function AdoptionWidget() {
               )}
             </div>
 
-            {deck.length > 0 && !hasInteracted && (
-              <div className="mt-3 flex justify-center">
-                <p className="inline-flex items-center gap-2 rounded-full border border-base-300 bg-base-200 px-3 py-1.5 text-[11px] font-medium text-base-content/70 sm:text-xs">
-                  <span className="adoption-swipe-left inline-block text-sm font-bold text-primary" aria-hidden="true">←</span>
-                  <span>Desliza la tarjeta a los lados</span>
-                  <span className="adoption-swipe-right inline-block text-sm font-bold text-primary" aria-hidden="true">→</span>
-                </p>
-              </div>
-            )}
+            {/* La fila de pista y la del botón se quedan siempre montadas: al agotarse
+                la baraja «Saltar» pasa a «Rebarajar» en el mismo sitio, sin saltos. */}
+            <div className="mt-3 flex justify-center" aria-hidden={hasInteracted || deck.length === 0}>
+              <p className={`inline-flex items-center gap-2 rounded-full border border-base-300 bg-base-200 px-3 py-1.5 text-[11px] font-medium text-base-content/70 transition-opacity duration-200 sm:text-xs ${hasInteracted || deck.length === 0 ? 'opacity-0' : ''}`}>
+                <span className="adoption-swipe-left inline-block text-sm font-bold text-primary" aria-hidden="true">←</span>
+                <span>Desliza la tarjeta a los lados</span>
+                <span className="adoption-swipe-right inline-block text-sm font-bold text-primary" aria-hidden="true">→</span>
+              </p>
+            </div>
 
-            {deck.length > 0 && (
-              <div className="mt-4 flex items-center justify-center">
-                <button
-                  type="button"
-                  onClick={() => {
-                    advance(skipDir);
-                    setSkipDir((d) => (d === 'left' ? 'right' : 'left'));
-                  }}
-                  className="inline-flex items-center gap-1.5 rounded-full border border-base-300 bg-base-200 px-4 py-2 text-xs font-medium text-base-content transition-colors hover:bg-base-300 active:scale-[0.96] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
-                  aria-label="Saltar la tarjeta"
-                >
-                  Saltar
-                </button>
-              </div>
-            )}
+            <div className="mt-4 flex items-center justify-center">
+              <button
+                ref={endRef}
+                type="button"
+                onClick={() => {
+                  if (deck.length === 0) {
+                    reshuffle();
+                    return;
+                  }
+                  advance(skipDir);
+                  setSkipDir((d) => (d === 'left' ? 'right' : 'left'));
+                }}
+                aria-label={deck.length === 0 ? 'Rebarajar la baraja' : 'Saltar la tarjeta'}
+                className="inline-flex items-center gap-1.5 rounded-full border border-base-300 bg-base-200 px-4 py-2 text-xs font-medium text-base-content transition-colors hover:bg-base-300 active:scale-[0.96] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+              >
+                {deck.length === 0 ? (
+                  <>
+                    <svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="M21 12a9 9 0 1 1-2.64-6.36M21 3v6h-6" />
+                    </svg>
+                    Rebarajar
+                  </>
+                ) : (
+                  'Saltar'
+                )}
+              </button>
+            </div>
 
-            {discarded.length > 0 && (
-              <div className="mt-3 flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const animal = discarded[0];
-                    if (animal) restore(animal);
-                  }}
-                  className="inline-flex shrink-0 items-center gap-1 rounded-full border border-base-300 bg-base-200 px-2.5 py-1.5 text-[11px] font-medium text-base-content transition-colors hover:bg-base-300 active:scale-[0.96] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
-                >
-                  <svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <path d="M3 7v6h6M21 17a9 9 0 0 0-15-6.7L3 13" />
-                  </svg>
-                  Deshacer
-                </button>
-                <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-                  <span className="shrink-0 text-[11px] text-base-content/60">Descartadas</span>
-                  {discarded.map((a) => (
-                    <button
-                      key={a.id}
-                      type="button"
-                      onClick={() => restore(a)}
-                      aria-label={`Recuperar a ${a.nombre}`}
-                      title={a.nombre}
-                      className="h-9 w-9 shrink-0 overflow-hidden rounded-lg border border-base-300 bg-base-200 transition-transform hover:scale-105 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
-                    >
-                      <img src={a.imagen} alt="" loading="lazy" className="h-full w-full object-cover" />
-                    </button>
-                  ))}
+            {/* Altura reservada: la tira de descartadas aparece/desaparece sin empujar
+                la atribución de fuentes ni el footer de la página. */}
+            <div className="mt-3 h-9">
+              {discarded.length > 0 && (
+                <div className="flex h-full items-center gap-2 motion-safe:animate-[fadeSlideIn_0.2s_ease-out]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const animal = discarded[0];
+                      if (animal) restore(animal);
+                    }}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-full border border-base-300 bg-base-200 px-2.5 py-1.5 text-[11px] font-medium text-base-content transition-colors hover:bg-base-300 active:scale-[0.96] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                  >
+                    <svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="M3 7v6h6M21 17a9 9 0 0 0-15-6.7L3 13" />
+                    </svg>
+                    Deshacer
+                  </button>
+                  <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+                    <span className="shrink-0 text-[11px] text-base-content/60">Descartadas</span>
+                    {discarded.map((a) => (
+                      <button
+                        key={a.id}
+                        type="button"
+                        onClick={() => restore(a)}
+                        aria-label={`Recuperar a ${a.nombre}`}
+                        title={a.nombre}
+                        className="h-9 w-9 shrink-0 overflow-hidden rounded-lg border border-base-300 bg-base-200 transition-transform hover:scale-105 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                      >
+                        <img src={a.imagen} alt="" loading="lazy" className="h-full w-full object-cover" />
+                      </button>
+                    ))}
+                  </div>
                 </div>
-              </div>
-            )}
+              )}
+            </div>
           </>
         )}
 

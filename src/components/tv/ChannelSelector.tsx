@@ -30,6 +30,9 @@ const LABELS: Record<string, string> = {
 const catLabel = (cat: string) => LABELS[cat] || cat;
 const collator = new Intl.Collator('es');
 
+/* Quedan fijos a la izquierda: nunca salen de vista mientras se desplazan las categorías. */
+const PINNED_CATS = ['todas', '__favorites__'];
+
 const PANEL_W = 252;
 const PANEL_MAX_H = 320;
 
@@ -89,6 +92,24 @@ export function ChannelSelector({ categories, counts, selected, onSelect }: Prop
     }
   }, [selected]);
 
+  /* Rueda vertical → desplazamiento horizontal de la fila (PC). En los extremos
+     deja seguir scrolleando la página, así no secuestra el scroll del sitio. */
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const scroller: HTMLDivElement = el;
+    function onWheel(e: WheelEvent) {
+      if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+      const max = scroller.scrollWidth - scroller.clientWidth;
+      if (max <= 0) return;
+      if ((e.deltaY < 0 && scroller.scrollLeft <= 0) || (e.deltaY > 0 && scroller.scrollLeft >= max)) return;
+      e.preventDefault();
+      scroller.scrollLeft = Math.max(0, Math.min(max, scroller.scrollLeft + e.deltaY));
+    }
+    scroller.addEventListener('wheel', onWheel, { passive: false });
+    return () => scroller.removeEventListener('wheel', onWheel);
+  }, []);
+
   function buildPos(el: HTMLElement): PanelPos {
     const rect = el.getBoundingClientRect();
     const vw = window.innerWidth;
@@ -128,20 +149,28 @@ export function ChannelSelector({ categories, counts, selected, onSelect }: Prop
       const el = anchorRef.current;
       if (el) setPos(buildPos(el));
     }
-    function onPointerDown(e: MouseEvent) {
+    /* pointerdown (no mousedown): en táctil el mousedown sintético no llega al tocar
+       elementos no clicables, ni cuando otro control cancela el pointerdown (el dock
+       móvil lo hace). Un iframe enfocado tampoco propaga clics: para eso, blur. */
+    function onPointerDown(e: PointerEvent) {
       const target = e.target as Node;
       if (panelRef.current?.contains(target)) return;
       if (anchorRef.current?.contains(target)) return;
       setListOpen(false);
     }
+    function onWindowBlur() {
+      setListOpen(false);
+    }
 
     window.addEventListener('scroll', reposition, { passive: true, capture: true });
     window.addEventListener('resize', reposition);
-    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('blur', onWindowBlur);
     return () => {
       window.removeEventListener('scroll', reposition, { capture: true } as EventListenerOptions);
       window.removeEventListener('resize', reposition);
-      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('blur', onWindowBlur);
     };
   }, [listOpen]);
 
@@ -151,6 +180,9 @@ export function ChannelSelector({ categories, counts, selected, onSelect }: Prop
     const matches = q ? rest.filter((c) => foldAccents(catLabel(c)).includes(q)) : rest;
     return [...matches].sort((a, b) => collator.compare(catLabel(a), catLabel(b)));
   }, [categories, query]);
+
+  const pinned = useMemo(() => PINNED_CATS.filter((c) => categories.includes(c)), [categories]);
+  const rest = useMemo(() => categories.filter((c) => !PINNED_CATS.includes(c)), [categories]);
 
   function choose(cat: string) {
     play('navigation.tab');
@@ -186,114 +218,125 @@ export function ChannelSelector({ categories, counts, selected, onSelect }: Prop
     }
   }
 
-  return (
-    <div className="relative">
-      {canScrollLeft && (
-        <div className="absolute left-0 inset-y-0 z-10 flex items-center pointer-events-none"
-          style={{ background: 'linear-gradient(to right, var(--color-base-100) 40%, transparent)' }}>
-          <button onClick={() => { scrollBy(-1); play('interaction.subtle'); }} aria-label="Desplazar categorías a la izquierda"
-            className="pointer-events-auto w-6 h-6 flex items-center justify-center rounded-full bg-base-200 border border-base-300 text-base-content/70 hover:text-base-content hover:bg-base-300 transition-colors cursor-pointer ml-1">
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m15 18-6-6 6-6" /></svg>
+  /* Chip de categoría, compartido por el grupo fijo y la fila desplazable. */
+  function renderChip(cat: string) {
+    const i = categories.indexOf(cat);
+    const isActive = selected === cat;
+    const label = catLabel(cat);
+    const count = counts[cat] ?? 0;
+
+    // "Todos" es un pill partido: la etiqueta filtra y el chevron abre el listado completo.
+    if (cat === 'todas') {
+      return (
+        <div
+          key={cat}
+          data-cat-chip={cat}
+          style={{ animationDelay: `${i * 40}ms` }}
+          className={`flex items-center shrink-0 whitespace-nowrap rounded-lg text-xs font-medium transition-colors opacity-0 animate-[fadeSlideIn_0.25s_ease-out_forwards] ${
+            isActive
+              ? 'bg-primary text-primary-content ring-1 ring-primary'
+              : 'bg-base-content/[0.04] text-base-content/70'
+          }`}
+        >
+          <button
+            type="button"
+            onClick={() => { play('navigation.tab'); onSelect(cat); }}
+            aria-pressed={isActive}
+            className="flex items-center gap-1.5 pl-2.5 pr-1.5 py-1.5 rounded-l-lg cursor-pointer active:scale-[0.96] transition-transform"
+          >
+            <span>{label}</span>
+            <span className={`text-[11px] font-mono px-1 py-0.5 rounded ${
+              isActive ? 'bg-primary text-primary-content' : 'bg-base-content/[0.05] text-base-content/70'
+            }`}>
+              {count}
+            </span>
+          </button>
+          <button
+            type="button"
+            ref={anchorRef}
+            onClick={() => (listOpen ? closeList() : openList())}
+            aria-haspopup="dialog"
+            aria-expanded={listOpen}
+            aria-label="Ver todas las categorías"
+            title="Ver todas las categorías"
+            className={`flex items-center justify-center self-stretch pl-1.5 pr-2 rounded-r-lg cursor-pointer transition-colors ${
+              isActive ? 'hover:bg-primary/25' : 'hover:bg-base-content/[0.08]'
+            }`}
+          >
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"
+              aria-hidden="true"
+              className={`transition-transform duration-200 ${listOpen ? 'rotate-180' : ''}`}>
+              <polyline points="6 9 12 15 18 9" />
+            </svg>
           </button>
         </div>
-      )}
+      );
+    }
 
-      <div ref={scrollRef}
-        className="overflow-x-auto"
-        style={{ scrollbarWidth: 'none', msOverflowStyle: 'none' }}>
-        <div className="flex gap-1.5 py-1 px-1">
-          {categories.map((cat, i) => {
-            const isActive = selected === cat;
-            const label = catLabel(cat);
-            const count = counts[cat] ?? 0;
+    return (
+      <button
+        key={cat}
+        data-cat-chip={cat}
+        onClick={() => { play('navigation.tab'); onSelect(cat); }}
+        aria-pressed={isActive}
+        style={{ animationDelay: `${i * 40}ms` }}
+        className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition-[background-color,color,border-color,transform] cursor-pointer active:scale-[0.96] opacity-0 animate-[fadeSlideIn_0.25s_ease-out_forwards] ${
+          isActive
+            ? 'bg-primary text-primary-content ring-1 ring-primary'
+            : 'text-base-content/70 hover:text-base-content/70 hover:bg-base-content/[0.04]'
+        }`}
+      >
+        {label === 'Favoritos' ? (
+          <svg width="12" height="12" viewBox="0 0 24 24" fill={isActive ? 'var(--color-primary)' : 'none'} stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z" />
+          </svg>
+        ) : null}
+        <span>{label}</span>
+        <span className={`text-[11px] font-mono px-1 py-0.5 rounded ${
+          isActive ? 'bg-primary text-primary-content' : 'bg-base-content/[0.05] text-base-content/70'
+        }`}>
+          {count}
+        </span>
+      </button>
+    );
+  }
 
-            // "Todos" es un pill partido: la etiqueta filtra y el chevron abre el listado completo.
-            if (cat === 'todas') {
-              return (
-                <div
-                  key={cat}
-                  data-cat-chip={cat}
-                  style={{ animationDelay: `${i * 40}ms` }}
-                  className={`flex items-center shrink-0 whitespace-nowrap rounded-lg text-xs font-medium transition-colors opacity-0 animate-[fadeSlideIn_0.25s_ease-out_forwards] ${
-                    isActive
-                      ? 'bg-primary text-primary-content ring-1 ring-primary'
-                      : 'bg-base-content/[0.04] text-base-content/70'
-                  }`}
-                >
-                  <button
-                    type="button"
-                    onClick={() => { play('navigation.tab'); onSelect(cat); }}
-                    aria-pressed={isActive}
-                    className="flex items-center gap-1.5 pl-2.5 pr-1.5 py-1.5 rounded-l-lg cursor-pointer active:scale-[0.96] transition-transform"
-                  >
-                    <span>{label}</span>
-                    <span className={`text-[11px] font-mono px-1 py-0.5 rounded ${
-                      isActive ? 'bg-primary text-primary-content' : 'bg-base-content/[0.05] text-base-content/70'
-                    }`}>
-                      {count}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    ref={anchorRef}
-                    onClick={() => (listOpen ? closeList() : openList())}
-                    aria-haspopup="dialog"
-                    aria-expanded={listOpen}
-                    aria-label="Ver todas las categorías"
-                    title="Ver todas las categorías"
-                    className={`flex items-center justify-center self-stretch pl-1.5 pr-2 rounded-r-lg cursor-pointer transition-colors ${
-                      isActive ? 'hover:bg-primary/25' : 'hover:bg-base-content/[0.08]'
-                    }`}
-                  >
-                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"
-                      aria-hidden="true"
-                      className={`transition-transform duration-200 ${listOpen ? 'rotate-180' : ''}`}>
-                      <polyline points="6 9 12 15 18 9" />
-                    </svg>
-                  </button>
-                </div>
-              );
-            }
-
-            return (
-              <button
-                key={cat}
-                data-cat-chip={cat}
-                onClick={() => { play('navigation.tab'); onSelect(cat); }}
-                aria-pressed={isActive}
-                style={{ animationDelay: `${i * 40}ms` }}
-                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition-[background-color,color,border-color,transform] cursor-pointer active:scale-[0.96] opacity-0 animate-[fadeSlideIn_0.25s_ease-out_forwards] ${
-                  isActive
-                    ? 'bg-primary text-primary-content ring-1 ring-primary'
-                    : 'text-base-content/70 hover:text-base-content/70 hover:bg-base-content/[0.04]'
-                }`}
-              >
-                {label === 'Favoritos' ? (
-                  <svg width="12" height="12" viewBox="0 0 24 24" fill={isActive ? 'var(--color-primary)' : 'none'} stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                    <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z" />
-                  </svg>
-                ) : null}
-                <span>{label}</span>
-                <span className={`text-[11px] font-mono px-1 py-0.5 rounded ${
-                  isActive ? 'bg-primary text-primary-content' : 'bg-base-content/[0.05] text-base-content/70'
-                }`}>
-                  {count}
-                </span>
-              </button>
-            );
-          })}
-        </div>
+  return (
+    <div className="relative flex items-center gap-1.5">
+      {/* Fijos: "Todos" (con su desplegable) y "Favoritos" no se mueven al desplazar las categorías. */}
+      <div className="flex items-center gap-1.5 shrink-0 py-1 pl-1">
+        {pinned.map(renderChip)}
       </div>
 
-      {canScrollRight && (
-        <div className="absolute right-0 inset-y-0 z-10 flex items-center pointer-events-none"
-          style={{ background: 'linear-gradient(to left, var(--color-base-100) 40%, transparent)' }}>
-          <button onClick={() => { scrollBy(1); play('interaction.subtle'); }} aria-label="Desplazar categorías a la derecha"
-            className="pointer-events-auto w-6 h-6 flex items-center justify-center rounded-full bg-base-200 border border-base-300 text-base-content/70 hover:text-base-content hover:bg-base-300 transition-colors cursor-pointer mr-1">
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m9 18 6-6-6-6" /></svg>
-          </button>
+      <div className="relative flex-1 min-w-0">
+        {canScrollLeft && (
+          <div className="absolute left-0 inset-y-0 z-10 flex items-center pointer-events-none"
+            style={{ background: 'linear-gradient(to right, var(--color-base-100) 40%, transparent)' }}>
+            <button onClick={() => { scrollBy(-1); play('interaction.subtle'); }} aria-label="Desplazar categorías a la izquierda"
+              className="pointer-events-auto w-6 h-6 flex items-center justify-center rounded-full bg-base-200 border border-base-300 text-base-content/70 hover:text-base-content hover:bg-base-300 transition-colors cursor-pointer ml-1">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m15 18-6-6 6-6" /></svg>
+            </button>
+          </div>
+        )}
+
+        <div ref={scrollRef}
+          className="overflow-x-auto"
+          style={{ scrollbarWidth: 'none', msOverflowStyle: 'none' }}>
+          <div className="flex gap-1.5 py-1 pr-1">
+            {rest.map(renderChip)}
+          </div>
         </div>
-      )}
+
+        {canScrollRight && (
+          <div className="absolute right-0 inset-y-0 z-10 flex items-center pointer-events-none"
+            style={{ background: 'linear-gradient(to left, var(--color-base-100) 40%, transparent)' }}>
+            <button onClick={() => { scrollBy(1); play('interaction.subtle'); }} aria-label="Desplazar categorías a la derecha"
+              className="pointer-events-auto w-6 h-6 flex items-center justify-center rounded-full bg-base-200 border border-base-300 text-base-content/70 hover:text-base-content hover:bg-base-300 transition-colors cursor-pointer mr-1">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m9 18 6-6-6-6" /></svg>
+            </button>
+          </div>
+        )}
+      </div>
 
       {listOpen && pos && createPortal(
         <div
