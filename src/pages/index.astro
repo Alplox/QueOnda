@@ -34,7 +34,9 @@ const hour = new Date().toLocaleString('en-US', { hour: 'numeric', hour12: false
 const dayOfWeek = new Date().toLocaleString('en-US', { weekday: 'long', timeZone: 'America/Santiago' });
 const todayBg = getTodayBg();
 const festivity = getTodayFestivity();
-const powerBreakdownOpen = Astro.cookies.get('power-breakdown')?.value !== 'closed';
+// undefined cuando no hay cookie: el island cae a localStorage (preferencia del navegador)
+const powerBreakdownCookie = Astro.cookies.get('power-breakdown')?.value;
+const powerBreakdownOpen = powerBreakdownCookie === undefined ? undefined : powerBreakdownCookie !== 'closed';
 const nightGreetings = ['¿Mucho café?', 'Anda acostarte wn', '¿No funcionó contar ovejas?'];
 const greeting = festivity?.message ?? (dayOfWeek === 'Monday' && Number(hour) === 10 ? 'Se me hizo larga esta semana' : Number(hour) === 23 ? 'A trabajar con el nóctulo' : Number(hour) < 6 ? nightGreetings[Math.floor(Math.random() * nightGreetings.length)] : Number(hour) < 12 ? 'Buenos días' : Number(hour) < 19 ? 'Buenas tardes' : 'Buenas noches');
 
